@@ -1,5 +1,5 @@
 # Correlated_Graphs: simple correlated-predictor simulation
-# Run from a fresh R session with source("Correlated_Graphs.R").
+# Run from a fresh R session with source("Correlated_Graphs_standalone.R").
 
 # Install missing dependencies without requiring an interactive CRAN mirror.
 repos <- getOption("repos")
@@ -28,6 +28,14 @@ if (!requireNamespace("thiessen", quietly = TRUE)) {
                           upgrade = "never")
 }
 library(thiessen)
+
+# Record package provenance where available; a matching version alone is not enough.
+thiessen_desc <- utils::packageDescription("thiessen")
+if (!is.null(thiessen_desc$RemoteSha)) {
+  message("thiessen Git commit: ", thiessen_desc$RemoteSha)
+} else {
+  warning("The installed thiessen Git commit could not be verified.")
+}
 
 # An existing installation must also have the experimental core enabled.
 check_experimental_core <- function() {
@@ -263,7 +271,7 @@ col_bart <- "royalblue"
     
     bp <- barplot(mean_counts[ord], horiz = TRUE, names.arg = cov_names[ord], las = 1,
             col = bar_col, border = NA, xlab = "Latent Failure Count", cex.names = 0.8,
-                  xlim = c(0, max(ci_upper[ord]) * 1.05))
+                  xlim = c(0, max(1, max(ci_upper[ord]) * 1.05)))
     
     # 95% Credible Intervals with caps
     segments(x0 = ci_lower[ord], y0 = bp, x1 = ci_upper[ord], y1 = bp, lwd = 1.5)
@@ -315,7 +323,7 @@ col_bart <- "royalblue"
   plot_data <- list(
     list(data = Model_AddiVortes_rust_adaptive$posteriorSigma, col = col_adaptive),
     list(data = Model_AddiVortes_dir$posteriorSigma,    col = col_dir),
-    list(data = Model_DART$sigma[100000:110000]^2,                    col = col_dart),
+    list(data = tail(Model_DART$sigma, 10000L)^2,                    col = col_dart),
     list(data = Model_AddiVortes_original$posteriorSigma, col = col_original)
   )
   sigma_ylim <- c(0, max(2 * true_sigma_squared,
@@ -475,7 +483,7 @@ col_bart <- "royalblue"
   
   # 1. Prepare DART matrix early to calculate global y-axis limits
   split_counts <- Model_DART$varcount
-  proportions_matrix <- split_counts / rowSums(split_counts)
+  proportions_matrix <- split_counts / pmax(rowSums(split_counts), 1)
   dart_upper <- apply(proportions_matrix, 2, quantile, probs = 0.975)
   
   # 2. Calculate the global maximum upper bound for a unified y-axis
@@ -914,7 +922,8 @@ col_bart <- "royalblue"
 {
   old_par <- par(no.readonly = TRUE)
 
-  if (length(momentum_iterations) == 0L || nrow(posteriorMomentum) == 0L) {
+  if (length(momentum_iterations) == 0L || nrow(posteriorMomentum) == 0L ||
+      ncol(posteriorMomentum) == 0L) {
     message("No momentum trace was recorded; skipping the momentum trace panels.")
   } else {
   
@@ -1088,6 +1097,7 @@ gc()
         MKL_NUM_THREADS = "1",
         VECLIB_MAXIMUM_THREADS = "1"
       )
+      # Retain the original worker RNG behaviour; each replicate sets its seed.
       library(BART)
       library(thiessen)
       check_experimental_core()
@@ -1221,3 +1231,23 @@ print(apply(rmse_results, 2, quantile, probs = c(0.025, 0.5, 0.975)))
 
 #rm(list=ls())
 #gc()
+# Optional: save the numerical results for the reproducibility archive.
+results_dir <- getOption("addivortes.results_dir", NULL)
+if (!is.null(results_dir)) {
+  dir.create(results_dir, recursive = TRUE, showWarnings = FALSE)
+  utils::write.csv(rmse_results, file.path(results_dir, "rmse-results.csv"),
+                   row.names = FALSE)
+  rmse_summary <- data.frame(
+    Model = colnames(rmse_results),
+    Mean = colMeans(rmse_results),
+    t(apply(rmse_results, 2, quantile, probs = c(0.025, 0.5, 0.975))),
+    row.names = NULL, check.names = FALSE
+  )
+  utils::write.csv(rmse_summary, file.path(results_dir, "rmse-summary.csv"),
+                   row.names = FALSE)
+  if (exists("top_momentum", inherits = FALSE)) {
+    utils::write.csv(top_momentum, file.path(results_dir, "top-momentum.csv"),
+                     row.names = FALSE)
+  }
+  writeLines(capture.output(sessionInfo()), file.path(results_dir, "session-info.txt"))
+}
