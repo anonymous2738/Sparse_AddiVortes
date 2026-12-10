@@ -21,12 +21,10 @@ The whole script will take about 20-30 minutes to run depending on how many core
 
 Similarly, to run the scripts from supplementary material, in Rstudio run:
 ```R
+source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup/thiessen-2026-10-13/Paper_Code/Additional_paper_scripts/Simulation%20Studies/Friedman_Graphs_2")
 source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup/thiessen-2026-10-13/Paper_Code/Additional_paper_scripts/Simulation%20Studies/Binary_Graphs_1")
 source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup/thiessen-2026-10-13/Paper_Code/Additional_paper_scripts/Simulation%20Studies/Binary_Graphs_2")
 source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup/thiessen-2026-10-13/Paper_Code/Additional_paper_scripts/Simulation%20Studies/Correlated_Graphs")
-source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup/thiessen-2026-10-13/Paper_Code/Additional_paper_scripts/Simulation%20Studies/Correlated_Graphs_2")
-source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup/thiessen-2026-10-13/Paper_Code/Additional_paper_scripts/Simulation%20Studies/Friedman_Graphs_s")
-source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup/thiessen-2026-10-13/Paper_Code/Additional_paper_scripts/Simulation%20Studies/Non-sparse_Graphs")
 ```
 or download and run them individually.
 
