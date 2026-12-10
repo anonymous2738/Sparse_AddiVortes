@@ -1,5 +1,5 @@
-# Correlated_Graphs: simple correlated-predictor simulation
-# Run from a fresh R session with source("Correlated_Graphs_standalone.R").
+# Correlated_Graphs: correlated-predictor simulation (200 training and test observations, 75 predictors)
+# Run from a fresh R session with source("Correlated_Graphs_200n_20reps.R").
 
 # Install missing dependencies without requiring an interactive CRAN mirror.
 repos <- getOption("repos")
@@ -29,18 +29,10 @@ if (!requireNamespace("thiessen", quietly = TRUE)) {
 }
 library(thiessen)
 
-# Record package provenance where available; a matching version alone is not enough.
-thiessen_desc <- utils::packageDescription("thiessen")
-if (!is.null(thiessen_desc$RemoteSha)) {
-  message("thiessen Git commit: ", thiessen_desc$RemoteSha)
-} else {
-  warning("The installed thiessen Git commit could not be verified.")
-}
-
 # An existing installation must also have the experimental core enabled.
 check_experimental_core <- function() {
   ns <- asNamespace("thiessen")
-  if (exists("core_experimental", envir = ns, inherits = FALSE) &&
+  if (!exists("core_experimental", envir = ns, inherits = FALSE) ||
       !isTRUE(get("core_experimental", envir = ns)())) {
     stop("The installed thiessen core is not experimental. Restart R and reinstall ",
          "the specified GitHub branch with THIESSEN_EXPERIMENTAL=1.")
@@ -48,6 +40,40 @@ check_experimental_core <- function() {
   invisible(TRUE)
 }
 check_experimental_core()
+
+# Record the installed source commit, if available.
+thiessen_desc <- utils::packageDescription("thiessen")
+if (!is.null(thiessen_desc$RemoteSha)) {
+  message("thiessen Git commit: ", thiessen_desc$RemoteSha)
+} else {
+  warning("The installed thiessen Git commit could not be verified.")
+}
+
+# Save each original plotting block to a PDF; no external helper is required.
+# Use the repository's original output location when run from its root.
+simulation_studies_dir <- file.path(
+  "Paper_Code", "Additional_paper_scripts", "Simulation Studies"
+)
+default_graph_dir <- if (dir.exists(simulation_studies_dir)) {
+  file.path(simulation_studies_dir, "graphs", "Correlated_Graphs")
+} else {
+  file.path("graphs", "Correlated_Graphs")
+}
+graph_output_dir <- getOption("addivortes.graph_output_dir", default_graph_dir)
+dir.create(graph_output_dir, recursive = TRUE, showWarnings = FALSE)
+if (!dir.exists(graph_output_dir)) stop("Cannot create graph output directory.")
+
+save_simulation_graph <- function(name, code, width = 10, height = 7) {
+  output <- file.path(graph_output_dir, paste0(name, ".pdf"))
+  grDevices::pdf(output, width = width, height = height, onefile = TRUE)
+  device <- grDevices::dev.cur()
+  on.exit(if (device %in% grDevices::dev.list()) grDevices::dev.off(device),
+          add = TRUE)
+  # Evaluate in the caller's environment: later blocks reuse objects such as
+  # posteriorMomentum, momentum_iterations and top_momentum.
+  eval.parent(substitute(code))
+  invisible(output)
+}
 
 #Correlated_Graphs dataset
 reproducible <- TRUE
@@ -86,8 +112,8 @@ generate_dataset_2 <- function(n, p, sigma,rho) {
   return(list(X = X, Y = y,mu=f_x, true_vars = paste0("X", c(1, 4, 7, 10))))
 }
   set.seed(10012003)
-  training_data <- generate_dataset_2(250, 75, sqrt(1),0.6)
-  test_data <- generate_dataset_2(250,75, sqrt(1),0.6)
+  training_data <- generate_dataset_2(200, 75, sqrt(1),0.6)
+  test_data <- generate_dataset_2(200,75, sqrt(1),0.6)
   X_train <- training_data$X
   X_test <-test_data$X
   Y_test_mu<-test_data$mu
@@ -248,7 +274,7 @@ col_bart <- "royalblue"
 
 
 ### Figure 3 Augmented counts ###
-{
+save_simulation_graph("augmented-counts", {
   old_par <- par(no.readonly = TRUE)
   
   # Configure 1x2 layout with tight spacing and closer axis labels
@@ -271,7 +297,7 @@ col_bart <- "royalblue"
     
     bp <- barplot(mean_counts[ord], horiz = TRUE, names.arg = cov_names[ord], las = 1,
             col = bar_col, border = NA, xlab = "Latent Failure Count", cex.names = 0.8,
-                  xlim = c(0, max(1, max(ci_upper[ord]) * 1.05)))
+                  xlim = c(0, max(ci_upper[ord]) * 1.05))
     
     # 95% Credible Intervals with caps
     segments(x0 = ci_lower[ord], y0 = bp, x1 = ci_upper[ord], y1 = bp, lwd = 1.5)
@@ -285,10 +311,10 @@ col_bart <- "royalblue"
   
   # Reset plotting parameters
   par(old_par)
-}
+})
 
 ### Figure 3b Augmented count traces for selected active covariates ###
-{
+save_simulation_graph("augmented-count-traces", {
   old_par <- par(no.readonly = TRUE)
   failure_counts <- Model_AddiVortes_rust_adaptive$posteriorAugmentationFailures
   trace_covariates <- head(active_indices, 5L)
@@ -308,10 +334,10 @@ col_bart <- "royalblue"
   }
 
   par(old_par)
-}
+})
 
 #### Figure 2 Sigma trace ####
-{
+save_simulation_graph("sigma-trace", {
   old_par <- par(no.readonly = TRUE)
   
   # Configure a 2x2 layout with zero inner margins (mar) and shared outer margins (oma)
@@ -358,10 +384,10 @@ col_bart <- "royalblue"
   
   # Reset plotting parameters
   par(old_par)
-}
+})
 
 ### Figure 3 TRUE vs Predicted ###
-{
+save_simulation_graph("true-vs-predicted", {
   # 1. Compute posterior predictive means and 95% intervals for each model
   draws_addivortes_local <- predict(
     Model_AddiVortes_rust_adaptive, as.matrix(X_test), type = "draws"
@@ -446,10 +472,10 @@ col_bart <- "royalblue"
   print(paste("Dirichlet: ", sqrt(mean((Y_test_mu - pred_addivortes_dir)^2))))
   print(paste("DART: ", sqrt(mean((Y_test_mu - pred_dart)^2))))
   print(paste("Benchmark: ", sqrt(mean((Y_test_mu - mean(Y_test_mu))^2))))
-}
+})
 
 ### Figure 9 Number of Active Dimensions ###
-{
+save_simulation_graph("active-dimensions", {
   active_adapt <- colSums(Model_AddiVortes_rust_adaptive$posteriorVariableSelection > 0)
   active_orig  <- colSums(Model_AddiVortes_original$posteriorVariableSelection > 0)
   active_dir <- colSums(Model_AddiVortes_dir$posteriorVariableSelection > 0)
@@ -470,10 +496,10 @@ col_bart <- "royalblue"
   legend("topright", legend = c("Adaptive AddiVortes","Dirichlet AddiVortes", "DART", paste0("True Sparsity (", length(active_indices), ")")),
          col = c(col_adaptive, col_dir, col_dart, "black"), 
          lwd = c(2, 2,2, 2), lty = c(1, 1,1,2), bty = "n", cex = 0.8)
-}
+})
 
 ### Figure 4 Posterior Dirichlet Weights ###
-{
+save_simulation_graph("dirichlet-weights", {
   old_par <- par(no.readonly = TRUE)
   
   # Define independent text scaling sizes
@@ -571,10 +597,10 @@ col_bart <- "royalblue"
   
   # Reset plotting parameters
   par(old_par)
-}
+})
 
 ### Figure 5 Ensemble inclusion probabilities ###
-{
+save_simulation_graph("inclusion-probabilities", {
   old_par <- par(no.readonly = TRUE)
   
   # Define text scaling sizes to make the font bigger
@@ -647,10 +673,10 @@ col_bart <- "royalblue"
   
   # Reset plotting parameters
   par(old_par)
-}
+})
 
 ### Figure 10 trace of variable count ###
-{
+save_simulation_graph("variable-count-traces", {
   adaptive_counts <- t(as.matrix(
     Model_AddiVortes_rust_adaptive$posteriorVariableSelection
   ))
@@ -756,10 +782,10 @@ col_bart <- "royalblue"
     # Reset plotting parameters
     par(old_par)
   }
-}
+})
 
 ### Figure 9 Alpha trace ###
-{
+save_simulation_graph("alpha-trace", {
   old_par <- par(no.readonly = TRUE)
   
   # Configure a tight 1x2 layout
@@ -784,10 +810,10 @@ col_bart <- "royalblue"
   # Reset plotting parameters
   par(old_par)
   
-}
+})
 
 ### Figure 7 Probability of included active variable ### 
-{
+save_simulation_graph("active-variable-inclusion", {
   old_par <- par(no.readonly = TRUE)
   
   # Define a common size for all axis labels so they match perfectly
@@ -851,10 +877,10 @@ col_bart <- "royalblue"
   
   # Reset plotting parameters
   par(old_par)
-}
+})
 
 ### Figure 11 Momentum barchart ###
-{
+save_simulation_graph("momentum-barchart", {
   old_par <- par(no.readonly = TRUE)
 
   momentum_trace <- thiessen_momentum_trace(Model_AddiVortes_rust_adaptive)
@@ -916,14 +942,13 @@ col_bart <- "royalblue"
   
   # Reset plotting parameters
   par(old_par)
-}
+})
 
 ### Figure 12 Momentum traces ###
-{
+save_simulation_graph("momentum-traces", {
   old_par <- par(no.readonly = TRUE)
 
-  if (length(momentum_iterations) == 0L || nrow(posteriorMomentum) == 0L ||
-      ncol(posteriorMomentum) == 0L) {
+  if (length(momentum_iterations) == 0L || nrow(posteriorMomentum) == 0L) {
     message("No momentum trace was recorded; skipping the momentum trace panels.")
   } else {
   
@@ -945,6 +970,8 @@ col_bart <- "royalblue"
   cat("Top 10 covariates by mean momentum in the final", momentum_window,
       "sweeps (", length(window_indices), "snapshots):\n")
   print(top_momentum, row.names = FALSE)
+  utils::write.csv(top_momentum, file.path(graph_output_dir, "top-momentum.csv"),
+                   row.names = FALSE)
 
   feature_indices <- head(active_indices, 5L)
   high_momentum_indices <- head(ord_mom[!ord_mom %in% active_indices], length(feature_indices))
@@ -978,7 +1005,7 @@ col_bart <- "royalblue"
     }
   }
   
-  # Plot active and selected inactive traces across the two-row grid
+  # Plot all 10 traces across the 2x5 grid
   for (i in seq_along(trace_indices)) {
     idx <- trace_indices[i]
     current_row <- if (i <= length(feature_indices)) 1 else 2
@@ -994,7 +1021,7 @@ col_bart <- "royalblue"
   
   # Reset plotting parameters
   par(old_par)
-}
+})
 
 rm(list = intersect(
   c("Model_AddiVortes_rust_adaptive", "Model_AddiVortes_dir",
@@ -1004,7 +1031,7 @@ rm(list = intersect(
 ))
 gc()
 
-### Repeated-simulation RMSE comparison ###
+### Figure RMSE 8 values comparison ### Time ~ 4 minutes
 {
   library(parallel)
   library(pbapply)
@@ -1024,8 +1051,7 @@ gc()
   momentum_trace_every <- 50L
   momentum_warmup <- 0L
 
-  n_iterations <- 200L
-  # Use at most 20 workers; reduce this option on memory-limited machines.
+  n_iterations <- 20L
   available_cores <- parallel::detectCores(logical = TRUE)
   if (is.na(available_cores)) available_cores <- 1L
   max_workers <- getOption("addivortes.max_workers", 20L)
@@ -1097,7 +1123,6 @@ gc()
         MKL_NUM_THREADS = "1",
         VECLIB_MAXIMUM_THREADS = "1"
       )
-      # Retain the original worker RNG behaviour; each replicate sets its seed.
       library(BART)
       library(thiessen)
       check_experimental_core()
@@ -1121,65 +1146,65 @@ gc()
   
     # Run the parallelised loop with a progress bar
     pblapply(seq_len(n_iterations), function(i) {
-      set.seed(10012001 + i)
+    set.seed(10012001 + i)
     
-      # 1. Generate new data for this specific iteration
-      iter_train <- generate_dataset_2(250, 75, sqrt(1), 0.6)
-      iter_test <- generate_dataset_2(250, 75, sqrt(1), 0.6)
+    # 1. Generate new data for this specific iteration
+    iter_train <- generate_dataset_2(200, 75, sqrt(1), 0.6)
+    iter_test <- generate_dataset_2(200, 75, sqrt(1), 0.6)
 
-      fit_lasso_iter <- glmnet::cv.glmnet(
-        as.matrix(iter_train$X), iter_train$Y
-      )
-      best_idx_iter <- which(fit_lasso_iter$lambda == fit_lasso_iter$lambda.min)
-      lasso_sigma_iter <- sqrt(fit_lasso_iter$cvm[best_idx_iter])
-      rm(fit_lasso_iter)
+    fit_lasso_iter <- glmnet::cv.glmnet(
+      as.matrix(iter_train$X), iter_train$Y
+    )
+    best_idx_iter <- which(fit_lasso_iter$lambda == fit_lasso_iter$lambda.min)
+    lasso_sigma_iter <- sqrt(fit_lasso_iter$cvm[best_idx_iter])
+    rm(fit_lasso_iter)
 
-      iteration_outcome <- thiessen::gaussian_outcome(
-        nu = 6, q = 0.85, sigma_hat = lasso_sigma_iter
-      )
-      control_original_iter <- control_original_sim
-      control_original_iter$outcome <- iteration_outcome
-      control_dir_iter <- control_dir_sim
-      control_dir_iter$outcome <- iteration_outcome
-      control_adaptive_iter <- control_adaptive_sim
-      control_adaptive_iter$outcome <- iteration_outcome
+    iteration_outcome <- thiessen::gaussian_outcome(
+      nu = 6, q = 0.85, sigma_hat = lasso_sigma_iter
+    )
+    control_original_iter <- control_original_sim
+    control_original_iter$outcome <- iteration_outcome
+    control_dir_iter <- control_dir_sim
+    control_dir_iter$outcome <- iteration_outcome
+    control_adaptive_iter <- control_adaptive_sim
+    control_adaptive_iter$outcome <- iteration_outcome
     
-      # 2. Fit the models using your predefined hyperparameters
-      pred_orig <- thiessen(
-        iter_train$X, iter_train$Y, control = control_original_iter,
-        xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
-      )
-      pred_dir <- thiessen(
-        iter_train$X, iter_train$Y, control = control_dir_iter,
-        xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
-      )
-      pred_adapt <- thiessen(
-        iter_train$X, iter_train$Y, control = control_adaptive_iter,
-        xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
-      )
+    # 2. Fit the models using your predefined hyperparameters
+    pred_orig <- thiessen(
+      iter_train$X, iter_train$Y, control = control_original_iter,
+      xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
+    )
+    pred_dir <- thiessen(
+      iter_train$X, iter_train$Y, control = control_dir_iter,
+      xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
+    )
+    pred_adapt <- thiessen(
+      iter_train$X, iter_train$Y, control = control_adaptive_iter,
+      xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
+    )
 
-      fit_dart <- BART::wbart(
-        iter_train$X, iter_train$Y, iter_test$X,
-        ntree = 200, ndpost = draws_val, nskip = burn_in_val,
-        sparse = TRUE, theta = alpha_val,
-        a = a_alpha_val, b = b_alpha_val, nkeeptreedraws = 0
-      )
+    fit_dart <- BART::wbart(
+      iter_train$X, iter_train$Y, iter_test$X,
+      ntree = 200, ndpost = draws_val, nskip = burn_in_val,
+      sparse = TRUE, theta = alpha_val,
+      a = a_alpha_val, b = b_alpha_val, nkeeptreedraws = 0
+    )
     
-      # 3. Calculate point predictions (posterior means) for the test set
-      pred_dart <- colMeans(fit_dart$yhat.test)
-      rm(fit_dart)
+    # 3. Calculate point predictions (posterior means) for the test set
+    pred_dart <- colMeans(fit_dart$yhat.test)
+    rm(fit_dart)
     
-      # 4. Calculate and return the RMSE against the true test mu
-      scores <- c(
-        Original = sqrt(mean((pred_orig - iter_test$mu)^2)),
-        Adaptive = sqrt(mean((pred_adapt - iter_test$mu)^2)),
-        Dirichlet = sqrt(mean((pred_dir - iter_test$mu)^2)),
-        DART = sqrt(mean((pred_dart - iter_test$mu)^2))
-      )
-      rm(iter_train, iter_test, iteration_outcome, control_original_iter,
-         control_dir_iter, control_adaptive_iter, lasso_sigma_iter,
-         pred_orig, pred_dir, pred_adapt, pred_dart)
-      scores
+    # 4. Calculate and return the RMSE against the true test mu
+    scores <- c(
+      Original = sqrt(mean((pred_orig - iter_test$mu)^2)),
+      Adaptive = sqrt(mean((pred_adapt - iter_test$mu)^2)),
+      Dirichlet = sqrt(mean((pred_dir - iter_test$mu)^2)),
+      DART = sqrt(mean((pred_dart - iter_test$mu)^2))
+    )
+    rm(iter_train, iter_test, iteration_outcome, control_original_iter,
+       control_dir_iter, control_adaptive_iter, lasso_sigma_iter,
+       pred_orig, pred_dir, pred_adapt, pred_dart)
+    scores
     }, cl = cl)
   }, finally = stopCluster(cl))
   
@@ -1189,6 +1214,7 @@ gc()
   rownames(rmse_results) <- NULL
   
   
+  save_simulation_graph("rmse-comparison", {
   old_par <- par(no.readonly = TRUE)
   
   # Configure a tight 1x1 layout with a minimised top margin
@@ -1217,8 +1243,9 @@ gc()
   
   # Reset plotting parameters
   par(old_par)
+  })
 
-  cat("\nMean RMSE:\n")
+  cat("\nRMSE means:\n")
   print(colMeans(rmse_results))
   cat("\nRMSE quartiles:\n")
   print(apply(rmse_results, 2, quantile, probs = c(0.25, 0.5, 0.75)))
@@ -1229,25 +1256,18 @@ cat("\nRMSE means and empirical 2.5%, 50%, 97.5% quantiles:\n")
 print(colMeans(rmse_results))
 print(apply(rmse_results, 2, quantile, probs = c(0.025, 0.5, 0.975)))
 
+rmse_summary <- cbind(
+  Mean = colMeans(rmse_results),
+  t(apply(rmse_results, 2, quantile, probs = c(0.025, 0.5, 0.975)))
+)
+utils::write.csv(rmse_results, file.path(graph_output_dir, "rmse-results.csv"),
+                 row.names = FALSE)
+utils::write.csv(rmse_summary, file.path(graph_output_dir, "rmse-summary.csv"))
+writeLines(c(capture.output(sessionInfo()),
+             paste("thiessen RemoteSha:", if (is.null(thiessen_desc$RemoteSha))
+               "unknown" else thiessen_desc$RemoteSha)),
+           file.path(graph_output_dir, "session-info.txt"))
+cat("\nResults saved to: ", normalizePath(graph_output_dir), "\n", sep = "")
+
 #rm(list=ls())
 #gc()
-# Optional: save the numerical results for the reproducibility archive.
-results_dir <- getOption("addivortes.results_dir", NULL)
-if (!is.null(results_dir)) {
-  dir.create(results_dir, recursive = TRUE, showWarnings = FALSE)
-  utils::write.csv(rmse_results, file.path(results_dir, "rmse-results.csv"),
-                   row.names = FALSE)
-  rmse_summary <- data.frame(
-    Model = colnames(rmse_results),
-    Mean = colMeans(rmse_results),
-    t(apply(rmse_results, 2, quantile, probs = c(0.025, 0.5, 0.975))),
-    row.names = NULL, check.names = FALSE
-  )
-  utils::write.csv(rmse_summary, file.path(results_dir, "rmse-summary.csv"),
-                   row.names = FALSE)
-  if (exists("top_momentum", inherits = FALSE)) {
-    utils::write.csv(top_momentum, file.path(results_dir, "top-momentum.csv"),
-                     row.names = FALSE)
-  }
-  writeLines(capture.output(sessionInfo()), file.path(results_dir, "session-info.txt"))
-}
