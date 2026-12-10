@@ -1,4 +1,120 @@
 # ======================================================================
+# Standalone benchmark for Sparse AddiVortes
+# Run in a fresh R session after creating the named list benchmark_datasets:
+#   source("Benchmark_standalone.R")
+# Each element must be a list with X (predictors) and Y (response).
+# Optional: options(addivortes.benchmark_data_file = "benchmark_datasets.rds")
+# Optional: options(addivortes.max_workers = 4L)
+# Optional: options(addivortes.strict_versions = TRUE)
+# Optional: options(addivortes.thiessen_ref = "<commit SHA>")
+# Optional: options(addivortes.reinstall_thiessen = TRUE) # fresh session only
+# ======================================================================
+
+# Check the data before installing packages or starting workers.
+if (!exists("benchmark_datasets", inherits = TRUE)) {
+  data_file <- getOption("addivortes.benchmark_data_file", NULL)
+  if (!is.null(data_file)) {
+    benchmark_datasets <- readRDS(data_file)
+  } else {
+    stop("Create or load benchmark_datasets before sourcing this script. ",
+         "It must be a named list of datasets with X and Y components.")
+  }
+}
+if (!is.list(benchmark_datasets) || length(benchmark_datasets) == 0L ||
+    is.null(names(benchmark_datasets)) || anyNA(names(benchmark_datasets)) ||
+    any(!nzchar(names(benchmark_datasets))) || anyDuplicated(names(benchmark_datasets))) {
+  stop("benchmark_datasets must be a non-empty list with unique dataset names.")
+}
+for (dataset_name in names(benchmark_datasets)) {
+  d <- benchmark_datasets[[dataset_name]]
+  if (!is.list(d) || !all(c("X", "Y") %in% names(d)) ||
+      !(is.matrix(d$X) || is.data.frame(d$X)) ||
+      !is.null(dim(d$Y)) || nrow(d$X) != length(d$Y) || ncol(d$X) < 1L ||
+      nrow(d$X) < 15L) {
+    stop("Invalid dataset: ", dataset_name,
+         ". Supply X as a matrix/data frame and Y as a response vector, ",
+         "with matching rows and sufficient observations for CV.")
+  }
+  if (anyNA(d$X) || anyNA(d$Y)) {
+    stop("Missing values in ", dataset_name,
+         ". Preprocess the dataset before running the benchmark.")
+  }
+  if (length(unique(d$Y)) < 2L ||
+      (length(unique(d$Y)) > 2L && !is.numeric(d$Y))) {
+    stop("Dataset ", dataset_name,
+         " must have a non-constant numeric regression response or two classes.")
+  }
+}
+rm(d, dataset_name)
+
+# Install packages only when missing; do not change existing versions silently.
+repos <- getOption("repos")
+if (is.null(repos) || !"CRAN" %in% names(repos) ||
+    is.na(repos[["CRAN"]]) || repos[["CRAN"]] == "@CRAN@") {
+  repos["CRAN"] <- "https://cloud.r-project.org"
+  options(repos = repos)
+}
+required_packages <- c("glmnet", "doParallel", "doRNG", "foreach",
+                       "flexBART", "dbarts", "ranger", "xgboost")
+for (pkg in required_packages) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    install.packages(pkg, repos = repos)
+  }
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    stop("Could not install/load required package: ", pkg)
+  }
+}
+
+# Compile/install the experimental Rust package once, never inside workers.
+Sys.setenv(THIESSEN_EXPERIMENTAL = "1")
+thiessen_ref <- getOption("addivortes.thiessen_ref", "backup/thiessen-2026-10-13")
+reinstall_thiessen <- isTRUE(getOption("addivortes.reinstall_thiessen", FALSE))
+if (reinstall_thiessen || length(find.package("thiessen", quiet = TRUE)) == 0L) {
+  if ("thiessen" %in% loadedNamespaces()) {
+    stop("Restart R before reinstalling thiessen, then source this script again.")
+  }
+  if (!requireNamespace("remotes", quietly = TRUE)) {
+    install.packages("remotes", repos = repos)
+  }
+  remotes::install_github("anonymous2738/Sparse_AddiVortes", subdir = "r",
+                          ref = thiessen_ref, upgrade = "never", force = TRUE)
+}
+library(thiessen)
+library(foreach)
+check_experimental_core <- function() {
+  ns <- asNamespace("thiessen")
+  if (!exists("core_experimental", envir = ns, inherits = FALSE) ||
+      !isTRUE(get("core_experimental", envir = ns)())) {
+    stop("The installed thiessen package is not the experimental build. ",
+         "Restart R and set options(addivortes.reinstall_thiessen = TRUE), ",
+         "then source this script again.")
+  }
+  invisible(TRUE)
+}
+check_experimental_core()
+thiessen_desc <- utils::packageDescription("thiessen")
+thiessen_sha <- thiessen_desc$RemoteSha
+if (is.null(thiessen_sha) || is.na(thiessen_sha) || !nzchar(thiessen_sha)) {
+  warning("Installed thiessen Git SHA is unavailable; source identity is unverified.")
+  thiessen_sha <- NA_character_
+} else {
+  message("Installed thiessen Git SHA: ", thiessen_sha)
+}
+# If the caller specifies an exact commit, refuse to use a different installation.
+if (grepl("^[0-9a-fA-F]{40}$", thiessen_ref) &&
+    (is.na(thiessen_sha) || tolower(thiessen_sha) != tolower(thiessen_ref))) {
+  stop("Installed thiessen does not match the requested SHA. Restart R and ",
+       "set options(addivortes.reinstall_thiessen = TRUE).")
+}
+
+benchmark_output_dir <- getOption("addivortes.benchmark_output_dir", "benchmark_results")
+dir.create(benchmark_output_dir, recursive = TRUE, showWarnings = FALSE)
+if (!dir.exists(benchmark_output_dir)) stop("Cannot create benchmark output directory.")
+benchmark_run_results <- list()
+benchmark_best_params <- list()
+benchmark_task <- setNames(character(), character())
+
+# ======================================================================
 # RESULTS STORAGE
 # ======================================================================
 
@@ -22,7 +138,19 @@ results_summary_full <- data.frame(
 library(glmnet)
 
 n_runs    <- 20
+# Keep the original logical 20-core grouping for RNG reproducibility.
+# Actual PSOCK workers may be fewer; the final grouping and 5-chain settings
+# are not changed when the available number of cores changes.
 num_cores <- 20L
+available_cores <- parallel::detectCores(logical = TRUE)
+if (is.na(available_cores) || available_cores < 1L) available_cores <- 1L
+max_workers <- getOption("addivortes.max_workers", 20L)
+if (length(max_workers) != 1L || !is.numeric(max_workers) ||
+    !is.finite(max_workers) || max_workers < 1 || max_workers != floor(max_workers)) {
+  stop("addivortes.max_workers must be a positive integer.")
+}
+actual_workers <- as.integer(min(num_cores, available_cores, max_workers))
+message("Starting ", actual_workers, " PSOCK workers; original final-fit grouping retained.")
 
 ### PERFORMANCE FIX: SPLIT MCMC ITERATIONS ###
 MCMC_ITER_CV        <- 50000
@@ -56,12 +184,12 @@ library(doParallel)
 library(doRNG)
 
 reproducible <- TRUE
+strict_versions <- isTRUE(getOption("addivortes.strict_versions", FALSE))
 EXPECTED_R_VERSION <- "4.6.1"
 EXPECTED_PACKAGE_VERSIONS <- c(
   glmnet = "5.0",
   doParallel = "1.0.17",
   doRNG = "1.8.6.3",
-  devtools = "2.5.2",
   flexBART = "2.0.6",
   dbarts = "0.9.34",
   ranger = "0.18.0",
@@ -70,10 +198,18 @@ EXPECTED_PACKAGE_VERSIONS <- c(
 )
 EXPECTED_THIESSEN_VERSION <- "0.0.0.9000"
 
+version_issue <- function(...) {
+  if (strict_versions) {
+    stop(..., call. = FALSE)
+  } else {
+    warning(..., call. = FALSE)
+  }
+}
+
 assert_benchmark_versions <- function() {
   actual_r_version <- as.character(getRversion())
   if (actual_r_version != EXPECTED_R_VERSION) {
-    stop("Expected R ", EXPECTED_R_VERSION, "; found R ", actual_r_version, ".")
+    version_issue("Expected R ", EXPECTED_R_VERSION, "; found R ", actual_r_version, ".")
   }
 
   actual_package_versions <- vapply(names(EXPECTED_PACKAGE_VERSIONS), function(package) {
@@ -90,11 +226,21 @@ assert_benchmark_versions <- function() {
       ifelse(is.na(actual_package_versions[mismatched]), "not installed",
              actual_package_versions[mismatched])
     )
-    stop("Benchmark package version mismatch: ", paste(details, collapse = "; "))
+    version_issue("Benchmark package version mismatch: ", paste(details, collapse = "; "))
   }
 }
 
-if (reproducible) assert_benchmark_versions()
+if (reproducible) {
+  assert_benchmark_versions()
+  if (as.character(getNamespaceVersion("thiessen")) != EXPECTED_THIESSEN_VERSION) {
+    version_issue("Expected thiessen ", EXPECTED_THIESSEN_VERSION,
+                  "; found ", getNamespaceVersion("thiessen"), ".")
+  }
+}
+writeLines(c(capture.output(sessionInfo()),
+             paste("thiessen Git SHA:", thiessen_sha),
+             paste("Requested Git ref:", thiessen_ref)),
+           file.path(benchmark_output_dir, "session-info.txt"))
 
 SERIAL_SEED <- 142L
 FOREACH_SEED <- 901200L
@@ -111,19 +257,20 @@ dataset_seed_for <- function(data_name) {
 
 # Fix: Force PSOCK even on Unix to prevent C++/Rust memory deadlocks and OOM kills.
 cluster_type <- "PSOCK"
-#Sys.setenv(THIESSEN_EXPERIMENTAL = "1")
-#devtools::load_all("/home/jd191252/thiessen/r", recompile = TRUE)
-#stopifnot(core_experimental())
-cl <- makeCluster(num_cores, type = cluster_type)
+cl <- parallel::makeCluster(actual_workers, type = cluster_type)
+# Always stop the workers, including when package loading or a model fails.
+tryCatch({
+parallel::clusterCall(cl, function(paths) .libPaths(paths), .libPaths())
 registerDoParallel(cl)
 registerDoRNG(seed = FOREACH_SEED)
 
 clusterExport(
   cl,
   varlist = c(
-    "reproducible",
+    "reproducible", "strict_versions", "version_issue",
     "EXPECTED_R_VERSION", "EXPECTED_PACKAGE_VERSIONS",
-    "EXPECTED_THIESSEN_VERSION", "assert_benchmark_versions"
+    "EXPECTED_THIESSEN_VERSION", "assert_benchmark_versions",
+    "check_experimental_core", "thiessen_sha"
   ),
   envir = environment()
 )
@@ -137,17 +284,24 @@ clusterEvalQ(cl, {
     VECLIB_MAXIMUM_THREADS = "1"
   )
   options(mc.cores = 1L)
-  devtools::load_all("/home/jd191252/thiessen/r", recompile = FALSE)
-  stopifnot(core_experimental())
+  library(thiessen)
+  check_experimental_core()
+  worker_sha <- utils::packageDescription("thiessen")$RemoteSha
+  if (!is.na(thiessen_sha) &&
+      (is.null(worker_sha) || is.na(worker_sha) || worker_sha != thiessen_sha)) {
+    stop("The worker is using a different thiessen Git commit.")
+  }
   library(flexBART)
   library(dbarts)
   library(ranger)
   # library(e1071)
   library(xgboost)
   if (reproducible) {
-    assert_benchmark_versions()
+    # The main process already reports version mismatches. In strict mode,
+    # also verify them on each worker (which uses the same library paths).
+    if (strict_versions) assert_benchmark_versions()
     actual_thiessen_version <- as.character(getNamespaceVersion("thiessen"))
-    if (actual_thiessen_version != EXPECTED_THIESSEN_VERSION) {
+    if (strict_versions && actual_thiessen_version != EXPECTED_THIESSEN_VERSION) {
       stop("Expected thiessen ", EXPECTED_THIESSEN_VERSION,
            "; found thiessen ", actual_thiessen_version, ".")
     }
@@ -461,7 +615,7 @@ format_elapsed <- function(seconds) {
 clusterExport(
   cl,
   varlist = c(
-    "thiessen_control_for", "fit_thiessen_cv", "fit_flexbart_chains",
+    "get_cv_data", "thiessen_control_for", "fit_thiessen_cv", "fit_flexbart_chains",
     "fit_uniform_dbarts"
   ),
   envir = environment()
@@ -498,6 +652,7 @@ for (data_name in names(benchmark_datasets)) {
   
   is_classification <- length(unique(na.omit(Y))) == 2
   metric_name       <- ifelse(is_classification, "Accuracy", "RMSE")
+  benchmark_task[data_name] <- metric_name
   cat("Detected task:  ", ifelse(is_classification, "Binary Classification", "Regression"), "\n")
   cat("Target Metric:  ", metric_name, "\n\n")
   
@@ -507,6 +662,9 @@ for (data_name in names(benchmark_datasets)) {
   }
   
   data_combined <- data.frame(Y = Y, X)
+  # Preserve full-dataset levels for character predictors in train/test matrices.
+  character_predictors <- which(vapply(data_combined[-1L], is.character, logical(1))) + 1L
+  for (j in character_predictors) data_combined[[j]] <- factor(data_combined[[j]])
   n             <- nrow(data_combined)
   ADAPTIVE_BURNIN <- if (n < 500) {
     ADAPTIVE_BURNIN_FINAL_small
@@ -879,7 +1037,7 @@ for (data_name in names(benchmark_datasets)) {
   # FINAL EVALUATION
   # ====================================================================
   final_evaluation_started <- proc.time()[["elapsed"]]
-  cat("Running final evaluation (20 runs × 9 models = 180 fits)...\n")
+  cat(sprintf("Running final evaluation (%d runs x 7 models plus baseline)...\n", n_runs))
   
   # Step 1: Pre-generate all train/test split indices
   final_splits <- lapply(seq_len(n_runs), function(r) sample(1:n, size = round(0.8 * n)))
@@ -1264,91 +1422,93 @@ for (data_name in names(benchmark_datasets)) {
     XGB_Score              = mean(evaluation_results$XGB_Score),
     baseline_score         = mean(evaluation_results$baseline)
   ))
+  benchmark_run_results[[data_name]] <- evaluation_results
+  benchmark_best_params[[data_name]] <- list(
+    AV_Uni = best_params_0, AV_Dir = best_params_1, AV_Adapt = best_params_2,
+    BART = best_params_ubart, DART = best_params_dbart,
+    RF = best_params_rf, XGB = best_params_xgb
+  )
+  # Checkpoint after every completed dataset; earlier results survive an error.
+  utils::write.csv(results_summary_full,
+                   file.path(benchmark_output_dir, "results_summary_full.csv"),
+                   row.names = FALSE)
+  saveRDS(list(summary = results_summary_full, task = benchmark_task,
+               run_results = benchmark_run_results, best_params = benchmark_best_params),
+          file.path(benchmark_output_dir, "benchmark_results.rds"))
 }
-
-stopCluster(cl)
+}, finally = {
+  try(parallel::stopCluster(cl), silent = TRUE)
+  foreach::registerDoSEQ()
+})
 
 # ======================================================================
-# RANKING LOGIC
+# RANKING LOGIC AND RELATIVE RMSE (newly computed results only)
 # ======================================================================
 algorithm_names <- c("Thiessen_Uniform", "Thiessen_Dirichlet", "Thiessen_Adaptive",
                      "Uniform_BART", "Dirichlet_BART", "RF", "XGBoost", "Baseline")
-average_spot    <- setNames(rep(0, 8), algorithm_names)
-
-for (i in 1:nrow(results_summary_full)) {
+average_spot <- setNames(rep(0, 8), algorithm_names)
+for (i in seq_len(nrow(results_summary_full))) {
   scores <- as.numeric(results_summary_full[i, 2:9])
+  # RMSE: lower is better; accuracy: higher is better.
+  if (benchmark_task[[results_summary_full$Dataset[i]]] == "Accuracy") scores <- -scores
   current_ranks <- rank(scores, ties.method = "average")
-  average_spot  <- average_spot + current_ranks
+  average_spot <- average_spot + current_ranks
   print(current_ranks)
 }
-
 final_avg_rank <- average_spot / nrow(results_summary_full)
-
 cat("\n--- Final Average Algorithm Ranks (1 = best) ---\n")
 print(final_avg_rank)
+print(results_summary_full)
+utils::write.csv(data.frame(Algorithm = names(final_avg_rank), Rank = unname(final_avg_rank)),
+                 file.path(benchmark_output_dir, "average-ranks.csv"), row.names = FALSE)
 
-
-# Extract the relevant columns (excluding Baseline)
-algo_cols <- c("Thiessen_Uniform_Score", "Thiessen_Dirichlet_Score", 
-               "Thiessen_Adaptive_Score", "Uniform_BART_Score", 
+algo_cols <- c("Thiessen_Uniform_Score", "Thiessen_Dirichlet_Score",
+               "Thiessen_Adaptive_Score", "Uniform_BART_Score",
                "Dirichlet_BART_Score", "RF_Score", "XGB_Score")
+regression_rows <- benchmark_task[results_summary_full$Dataset] == "RMSE"
+# Each recorded regression score is already an RMSE; do not take another sqrt.
+rmse_data <- results_summary_full[regression_rows, algo_cols, drop = FALSE]
+if (nrow(rmse_data) > 0L) {
+  rownames(rmse_data) <- results_summary_full$Dataset[regression_rows]
+  best_rmse <- apply(rmse_data, 1, min)
+  valid <- is.finite(best_rmse) & best_rmse > 0 &
+    apply(rmse_data, 1, function(x) all(is.finite(x)))
+  if (any(!valid)) warning("Excluding zero/invalid best-RMSE rows from relative RMSE plots.")
+  rmse_data <- rmse_data[valid, , drop = FALSE]
+  best_rmse <- best_rmse[valid]
+  if (nrow(rmse_data) > 0L) {
+    rel_rmse_data <- sweep(as.matrix(rmse_data), 1, best_rmse, "/")
+    colnames(rel_rmse_data) <- c("AV-Uni", "AV-Dir", "AV-Adapt", "BART", "DART", "RF", "XGB")
+    algorithm_medians <- apply(rel_rmse_data, 2, median)
+    ordered_rel_rmse <- rel_rmse_data[, order(algorithm_medians), drop = FALSE]
+    utils::write.csv(ordered_rel_rmse, file.path(benchmark_output_dir, "relative-rmse.csv"))
 
-# Calculate RMSE (square root of the MSE scores)
-rmse_data <- sqrt(results_summary_full[, algo_cols])
+    grDevices::pdf(file.path(benchmark_output_dir, "relative-rmse.pdf"), width = 9, height = 6)
+    tryCatch({
+      par(mar = c(5, 5.5, 1, 1) + 0.1)
+      boxplot(as.data.frame(ordered_rel_rmse), horizontal = TRUE, las = 1,
+              xlab = "Relative RMSE", col = "lightblue", log = "x")
+      uniform_beats_both <- rmse_data[, "Thiessen_Uniform_Score"] <
+        rmse_data[, "Thiessen_Dirichlet_Score"] &
+        rmse_data[, "Thiessen_Uniform_Score"] < rmse_data[, "Thiessen_Adaptive_Score"]
+      plot_datasets <- !is.na(uniform_beats_both) & !uniform_beats_both
+      if (any(plot_datasets)) {
+        boxplot(as.data.frame(ordered_rel_rmse[plot_datasets, 1:2, drop = FALSE]),
+                horizontal = TRUE, las = 1, xlab = "Relative RMSE (1.0 = Best)",
+                col = "lightblue", log = "x")
+      }
+    }, finally = grDevices::dev.off())
+    print(colMeans(ordered_rel_rmse))
+    colMedians <- apply(ordered_rel_rmse, 2, median)
+    print(colMedians)
+  }
+} else {
+  message("No regression datasets: relative RMSE plots skipped.")
+}
 
-# Find the best (minimum) RMSE for each dataset
-best_rmse <- apply(rmse_data, 1, min)
-
-# Calculate the Relative RMSE by dividing each row by its minimum
-rel_rmse_data <- sweep(rmse_data, 1, best_rmse, "/")
-
-# Clean the column names for the plot labels
-colnames(rel_rmse_data) <- c("AV-Uni", "AV-Dir", 
-                             "AV-Adapt", "BART", 
-                             "DART", "RF", "XGB")
-
-# Calculate the median Relative RMSE for each algorithm
-algorithm_medians <- apply(rel_rmse_data, 2, median)
-
-# Order the dataframe columns by median ascending.
-# Since boxplot() plots the first column at the bottom, 
-# this puts the best at the bottom and worst at the top.
-ordered_rel_rmse <- rel_rmse_data[, order(algorithm_medians)]
-
-# Widen the left margin so the algorithm names fit
-par(mar = c(5, 5.5, 1, 1) + 0.1)
-
-# Generate the horizontal boxplot
-boxplot(
-  ordered_rel_rmse,
-  horizontal = TRUE,
-  las = 1,
-  xlab = "Relative RMSE",
-  col = "lightblue",
-  log = "x"
-)
-
-uniform_beats_both <- rmse_data[, "Thiessen_Uniform_Score"] <
-  rmse_data[, "Thiessen_Dirichlet_Score"] &
-  rmse_data[, "Thiessen_Uniform_Score"] <
-  rmse_data[, "Thiessen_Adaptive_Score"]
-plot_datasets <- !is.na(uniform_beats_both) & !uniform_beats_both
-
-boxplot(
-  ordered_rel_rmse[plot_datasets, 1:2, drop = FALSE],
-  horizontal = TRUE,
-  las = 1,
-  xlab = "Relative RMSE (1.0 = Best)",
-  col = "lightblue",
-  log = "x"
-)
-
-colMeans(ordered_rel_rmse)
-colMedians <- apply(ordered_rel_rmse, 2, median)
-colMedians
-
-
-results_summary_full <- data.frame(
+# Historical scores supplied in the original script are retained for reference
+# only. They must never overwrite the results computed by this run.
+historical_results_summary_full <- data.frame(
   Dataset = c(
     "Seatbelts",
     "cpus",
@@ -1619,3 +1779,4 @@ results_summary_full <- data.frame(
     8.269984e-01
   )
 )
+message("Benchmark complete. Outputs saved to: ", normalizePath(benchmark_output_dir))
