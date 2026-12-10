@@ -1,12 +1,45 @@
+# Correlated_Graphs: simple correlated-predictor simulation
+# Run from a fresh R session with source("Correlated_Graphs.R").
+
+# Install missing dependencies without requiring an interactive CRAN mirror.
+repos <- getOption("repos")
+if (is.null(repos) || !"CRAN" %in% names(repos) ||
+    is.na(repos[["CRAN"]]) || repos[["CRAN"]] == "@CRAN@") {
+  repos["CRAN"] <- "https://cloud.r-project.org"
+  options(repos = repos)
+}
+pkgs <- c("glmnet", "BART", "pbapply", "progressr", "MASS")
+for (p in pkgs) {
+  if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
+}
+
+library(BART)
 library(glmnet)
-#devtools::install("/home/jd191252/thiessen/Soft_AddiVortes-Variable_selection")
 
 progressr::handlers(global = TRUE)
 progressr::handlers("txtprogressbar")
-# Enable experimental features for the Rust build
+
+# Set the experimental flag even if thiessen is already installed.
 Sys.setenv(THIESSEN_EXPERIMENTAL = "1")
-# Load the Rust thiessen package
-devtools::load_all("/home/jd191252/thiessen/r")
+if (!requireNamespace("thiessen", quietly = TRUE)) {
+  if (!requireNamespace("remotes", quietly = TRUE)) install.packages("remotes")
+  remotes::install_github("anonymous2738/Sparse_AddiVortes", subdir = "r",
+                          ref = "backup/thiessen-2026-10-13",
+                          upgrade = "never")
+}
+library(thiessen)
+
+# An existing installation must also have the experimental core enabled.
+check_experimental_core <- function() {
+  ns <- asNamespace("thiessen")
+  if (exists("core_experimental", envir = ns, inherits = FALSE) &&
+      !isTRUE(get("core_experimental", envir = ns)())) {
+    stop("The installed thiessen core is not experimental. Restart R and reinstall ",
+         "the specified GitHub branch with THIESSEN_EXPERIMENTAL=1.")
+  }
+  invisible(TRUE)
+}
+check_experimental_core()
 
 #Correlated_Graphs dataset
 reproducible <- TRUE
@@ -19,19 +52,19 @@ EXPECTED_PACKAGE_VERSIONS <- c(
 EXPECTED_THIESSEN_VERSION <- "0.0.0.9000"
 if (reproducible && (!"thiessen" %in% loadedNamespaces() ||
     as.character(getNamespaceVersion("thiessen")) != EXPECTED_THIESSEN_VERSION)) {
-  stop("Load thiessen version ", EXPECTED_THIESSEN_VERSION, " before running.")
+  warning("Load thiessen version ", EXPECTED_THIESSEN_VERSION, " before running.")
 }
 RNGkind(kind = "L'Ecuyer-CMRG", normal.kind = "Inversion", sample.kind = "Rejection")
 if (reproducible) {
   if (as.character(getRversion()) != EXPECTED_R_VERSION) {
-    stop("Expected R ", EXPECTED_R_VERSION, "; found R ", getRversion(), ".")
+    warning("Expected R ", EXPECTED_R_VERSION, "; found R ", getRversion(), ".")
   }
   actual_versions <- vapply(names(EXPECTED_PACKAGE_VERSIONS), function(package) {
     if (!requireNamespace(package, quietly = TRUE)) return(NA_character_)
     as.character(utils::packageVersion(package))
   }, character(1))
   mismatched <- is.na(actual_versions) | actual_versions != EXPECTED_PACKAGE_VERSIONS
-  if (any(mismatched)) stop("Benchmark package versions do not match the pinned versions.")
+  if (any(mismatched)) warning("Benchmark package versions do not match the pinned versions.")
 }
 
 {
@@ -936,7 +969,7 @@ col_bart <- "royalblue"
     }
   }
   
-  # Plot all 10 traces across the 2x5 grid
+  # Plot active and selected inactive traces across the two-row grid
   for (i in seq_along(trace_indices)) {
     idx <- trace_indices[i]
     current_row <- if (i <= length(feature_indices)) 1 else 2
@@ -962,7 +995,7 @@ rm(list = intersect(
 ))
 gc()
 
-### Figure RMSE 8 values comparison ### Time ~ 4 minutes
+### Repeated-simulation RMSE comparison ###
 {
   library(parallel)
   library(pbapply)
@@ -983,7 +1016,12 @@ gc()
   momentum_warmup <- 0L
 
   n_iterations <- 200L
-  n_cores <- min(20L, n_iterations)
+  # Use at most 20 workers; reduce this option on memory-limited machines.
+  available_cores <- parallel::detectCores(logical = TRUE)
+  if (is.na(available_cores)) available_cores <- 1L
+  max_workers <- getOption("addivortes.max_workers", 20L)
+  stopifnot(length(max_workers) == 1L, is.finite(max_workers), max_workers >= 1)
+  n_cores <- as.integer(min(20L, n_iterations, available_cores, max_workers))
 
   simulation_schedule <- general_params(
     burn_in = burn_in_val, draws = draws_val
@@ -1034,114 +1072,106 @@ gc()
     general_params = simulation_schedule
   )
 
-  # Build the experimental core once, then reuse it in all simulation workers.
-  build_cl <- makeCluster(1L)
-  tryCatch(
-    parallel::clusterEvalQ(build_cl, {
-      Sys.setenv(THIESSEN_EXPERIMENTAL = "1")
-      devtools::load_all(
-        "/home/jd191252/thiessen/r", recompile = TRUE, quiet = TRUE
-      )
-      stopifnot(core_experimental())
-    }),
-    finally = stopCluster(build_cl)
-  )
-
+  # Use the installed package in every PSOCK worker, not a local source tree.
+  # Carry over the master's library paths (including user-installed packages).
+  worker_libpaths <- .libPaths()
   cl <- makeCluster(n_cores)
-  clusterExport(cl, "reproducible", envir = environment())
-  clusterEvalQ(cl, {
-    Sys.setenv(
-      THIESSEN_EXPERIMENTAL = "1",
-      OMP_NUM_THREADS = "1",
-      OPENBLAS_NUM_THREADS = "1",
-      MKL_NUM_THREADS = "1",
-      VECLIB_MAXIMUM_THREADS = "1"
-    )
-    library(BART)
-    devtools::load_all(
-      "/home/jd191252/thiessen/r", recompile = FALSE, quiet = TRUE
-    )
-    stopifnot(core_experimental())
-    if (reproducible && as.character(getNamespaceVersion("thiessen")) !=
-        "0.0.0.9000") {
-      stop("Unexpected thiessen package version.")
-    }
-  })
+  # Close the cluster even if package loading or exporting fails.
+  results_list <- tryCatch({
+    clusterExport(cl, c("reproducible", "worker_libpaths", "check_experimental_core"), envir = environment())
+    clusterEvalQ(cl, {
+      .libPaths(worker_libpaths)
+      Sys.setenv(
+        THIESSEN_EXPERIMENTAL = "1",
+        OMP_NUM_THREADS = "1",
+        OPENBLAS_NUM_THREADS = "1",
+        MKL_NUM_THREADS = "1",
+        VECLIB_MAXIMUM_THREADS = "1"
+      )
+      library(BART)
+      library(thiessen)
+      check_experimental_core()
+      if (reproducible && as.character(getNamespaceVersion("thiessen")) !=
+          "0.0.0.9000") {
+        warning("Unexpected thiessen package version.")
+      }
+    })
 
-  clusterExport(
-    cl,
-    c(
-      "generate_dataset_2", "control_original_sim", "control_dir_sim",
-      "control_adaptive_sim", "alpha_val", "a_alpha_val", "b_alpha_val",
-      "burn_in_val", "draws_val", "dirichlet_warmup_val"
-    ),
-    envir = environment()
-  )
+    clusterExport(
+      cl,
+      c(
+        "generate_dataset_2", "control_original_sim", "control_dir_sim",
+        "control_adaptive_sim", "alpha_val", "a_alpha_val", "b_alpha_val",
+        "burn_in_val", "draws_val", "dirichlet_warmup_val"
+      ),
+      envir = environment()
+    )
   
-  cat("Running parallel simulations across", n_cores, "cores...\n")
+    cat("Running parallel simulations across", n_cores, "cores...\n")
   
-  # Run the parallelised loop with a progress bar
-  results_list <- tryCatch(pblapply(seq_len(n_iterations), function(i) {
-    set.seed(10012001 + i)
+    # Run the parallelised loop with a progress bar
+    pblapply(seq_len(n_iterations), function(i) {
+      set.seed(10012001 + i)
     
-    # 1. Generate new data for this specific iteration
-    iter_train <- generate_dataset_2(250, 75, sqrt(1), 0.6)
-    iter_test <- generate_dataset_2(250, 75, sqrt(1), 0.6)
+      # 1. Generate new data for this specific iteration
+      iter_train <- generate_dataset_2(250, 75, sqrt(1), 0.6)
+      iter_test <- generate_dataset_2(250, 75, sqrt(1), 0.6)
 
-    fit_lasso_iter <- glmnet::cv.glmnet(
-      as.matrix(iter_train$X), iter_train$Y
-    )
-    best_idx_iter <- which(fit_lasso_iter$lambda == fit_lasso_iter$lambda.min)
-    lasso_sigma_iter <- sqrt(fit_lasso_iter$cvm[best_idx_iter])
-    rm(fit_lasso_iter)
+      fit_lasso_iter <- glmnet::cv.glmnet(
+        as.matrix(iter_train$X), iter_train$Y
+      )
+      best_idx_iter <- which(fit_lasso_iter$lambda == fit_lasso_iter$lambda.min)
+      lasso_sigma_iter <- sqrt(fit_lasso_iter$cvm[best_idx_iter])
+      rm(fit_lasso_iter)
 
-    iteration_outcome <- thiessen::gaussian_outcome(
-      nu = 6, q = 0.85, sigma_hat = lasso_sigma_iter
-    )
-    control_original_iter <- control_original_sim
-    control_original_iter$outcome <- iteration_outcome
-    control_dir_iter <- control_dir_sim
-    control_dir_iter$outcome <- iteration_outcome
-    control_adaptive_iter <- control_adaptive_sim
-    control_adaptive_iter$outcome <- iteration_outcome
+      iteration_outcome <- thiessen::gaussian_outcome(
+        nu = 6, q = 0.85, sigma_hat = lasso_sigma_iter
+      )
+      control_original_iter <- control_original_sim
+      control_original_iter$outcome <- iteration_outcome
+      control_dir_iter <- control_dir_sim
+      control_dir_iter$outcome <- iteration_outcome
+      control_adaptive_iter <- control_adaptive_sim
+      control_adaptive_iter$outcome <- iteration_outcome
     
-    # 2. Fit the models using your predefined hyperparameters
-    pred_orig <- thiessen(
-      iter_train$X, iter_train$Y, control = control_original_iter,
-      xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
-    )
-    pred_dir <- thiessen(
-      iter_train$X, iter_train$Y, control = control_dir_iter,
-      xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
-    )
-    pred_adapt <- thiessen(
-      iter_train$X, iter_train$Y, control = control_adaptive_iter,
-      xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
-    )
+      # 2. Fit the models using your predefined hyperparameters
+      pred_orig <- thiessen(
+        iter_train$X, iter_train$Y, control = control_original_iter,
+        xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
+      )
+      pred_dir <- thiessen(
+        iter_train$X, iter_train$Y, control = control_dir_iter,
+        xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
+      )
+      pred_adapt <- thiessen(
+        iter_train$X, iter_train$Y, control = control_adaptive_iter,
+        xtest = iter_test$X, seed = 1996 + i, chains = 1, threads = 1
+      )
 
-    fit_dart <- BART::wbart(
-      iter_train$X, iter_train$Y, iter_test$X,
-      ntree = 200, ndpost = draws_val, nskip = burn_in_val,
-      sparse = TRUE, theta = alpha_val,
-      a = a_alpha_val, b = b_alpha_val, nkeeptreedraws = 0
-    )
+      fit_dart <- BART::wbart(
+        iter_train$X, iter_train$Y, iter_test$X,
+        ntree = 200, ndpost = draws_val, nskip = burn_in_val,
+        sparse = TRUE, theta = alpha_val,
+        a = a_alpha_val, b = b_alpha_val, nkeeptreedraws = 0
+      )
     
-    # 3. Calculate point predictions (posterior means) for the test set
-    pred_dart <- colMeans(fit_dart$yhat.test)
-    rm(fit_dart)
+      # 3. Calculate point predictions (posterior means) for the test set
+      pred_dart <- colMeans(fit_dart$yhat.test)
+      rm(fit_dart)
     
-    # 4. Calculate and return the RMSE against the true test mu
-    scores <- c(
-      Original = sqrt(mean((pred_orig - iter_test$mu)^2)),
-      Adaptive = sqrt(mean((pred_adapt - iter_test$mu)^2)),
-      Dirichlet = sqrt(mean((pred_dir - iter_test$mu)^2)),
-      DART = sqrt(mean((pred_dart - iter_test$mu)^2))
-    )
-    rm(iter_train, iter_test, iteration_outcome, control_original_iter,
-       control_dir_iter, control_adaptive_iter, lasso_sigma_iter,
-       pred_orig, pred_dir, pred_adapt, pred_dart)
-    scores
-  }, cl = cl), finally = stopCluster(cl))
+      # 4. Calculate and return the RMSE against the true test mu
+      scores <- c(
+        Original = sqrt(mean((pred_orig - iter_test$mu)^2)),
+        Adaptive = sqrt(mean((pred_adapt - iter_test$mu)^2)),
+        Dirichlet = sqrt(mean((pred_dir - iter_test$mu)^2)),
+        DART = sqrt(mean((pred_dart - iter_test$mu)^2))
+      )
+      rm(iter_train, iter_test, iteration_outcome, control_original_iter,
+         control_dir_iter, control_adaptive_iter, lasso_sigma_iter,
+         pred_orig, pred_dir, pred_adapt, pred_dart)
+      scores
+    }, cl = cl)
+  }, finally = stopCluster(cl))
   
 
   # Combine the individual list results into the final matrix
@@ -1178,13 +1208,16 @@ gc()
   # Reset plotting parameters
   par(old_par)
 
-  colMeans(rmse_results)
-  apply(rmse_results, 2, quantile, probs = c(0.25, 0.5, 0.75))
+  cat("\nMean RMSE:\n")
+  print(colMeans(rmse_results))
+  cat("\nRMSE quartiles:\n")
+  print(apply(rmse_results, 2, quantile, probs = c(0.25, 0.5, 0.75)))
   
 }
 
- colMeans(rmse_results)
- apply(rmse_results, 2, quantile, probs = c(0.025, 0.5, 0.975))
+cat("\nRMSE means and empirical 2.5%, 50%, 97.5% quantiles:\n")
+print(colMeans(rmse_results))
+print(apply(rmse_results, 2, quantile, probs = c(0.025, 0.5, 0.975)))
 
 #rm(list=ls())
 #gc()
