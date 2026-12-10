@@ -1,12 +1,15 @@
+library(BART)
 library(glmnet)
-#devtools::install("/home/jd191252/thiessen/Soft_AddiVortes-Variable_selection")
 
 progressr::handlers(global = TRUE)
 progressr::handlers("txtprogressbar")
-# Enable experimental features for the Rust build
-Sys.setenv(THIESSEN_EXPERIMENTAL = "1")
-# Load the Rust thiessen package
-devtools::load_all("/home/jd191252/thiessen/r")
+if (!requireNamespace("thiessen", quietly = TRUE)) {
+  if (!requireNamespace("remotes", quietly = TRUE)) install.packages("remotes")
+  Sys.setenv(THIESSEN_EXPERIMENTAL = "1")
+  remotes::install_github("anonymous2738/Sparse_AddiVortes", subdir = "r",
+                          ref = "backup/thiessen-2026-10-13")
+}
+library(thiessen)
 
 #Binary_Graphs_2 dataset
 reproducible <- TRUE
