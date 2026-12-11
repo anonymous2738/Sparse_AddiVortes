@@ -1,7 +1,9 @@
 # ======================================================================
 # Standalone benchmark for Sparse AddiVortes
 # Run in a fresh R session after creating the named list benchmark_datasets:
-#   source("Benchmark_standalone.R")
+#   source("Cross_Validation_Benchmark_VS.R")
+# Default console output: one row per dataset, using the paper's SMSE convention.
+# Optional: options(addivortes.benchmark_verbose = TRUE) # restore diagnostics
 # Each element must be a list with X (predictors) and Y (response).
 # Optional: options(addivortes.benchmark_data_file = "benchmark_datasets.rds")
 # Optional: options(addivortes.max_workers = 4L)
@@ -9,6 +11,8 @@
 # Optional: options(addivortes.thiessen_ref = "<commit SHA>")
 # Optional: options(addivortes.reinstall_thiessen = TRUE) # fresh session only
 # ======================================================================
+
+benchmark_verbose <- isTRUE(getOption("addivortes.benchmark_verbose", FALSE))
 
 # Check the data before installing packages or starting workers.
 if (!exists("benchmark_datasets", inherits = TRUE)) {
@@ -79,8 +83,8 @@ if (reinstall_thiessen || length(find.package("thiessen", quiet = TRUE)) == 0L) 
   remotes::install_github("anonymous2738/Sparse_AddiVortes", subdir = "r",
                           ref = thiessen_ref, upgrade = "never", force = TRUE)
 }
-library(thiessen)
-library(foreach)
+suppressPackageStartupMessages(library(thiessen))
+suppressPackageStartupMessages(library(foreach))
 check_experimental_core <- function() {
   ns <- asNamespace("thiessen")
   if (!exists("core_experimental", envir = ns, inherits = FALSE) ||
@@ -98,7 +102,7 @@ if (is.null(thiessen_sha) || is.na(thiessen_sha) || !nzchar(thiessen_sha)) {
   warning("Installed thiessen Git SHA is unavailable; source identity is unverified.")
   thiessen_sha <- NA_character_
 } else {
-  message("Installed thiessen Git SHA: ", thiessen_sha)
+  if (benchmark_verbose) message("Installed thiessen Git SHA: ", thiessen_sha)
 }
 # If the caller specifies an exact commit, refuse to use a different installation.
 if (grepl("^[0-9a-fA-F]{40}$", thiessen_ref) &&
@@ -113,6 +117,8 @@ if (!dir.exists(benchmark_output_dir)) stop("Cannot create benchmark output dire
 benchmark_run_results <- list()
 benchmark_best_params <- list()
 benchmark_task <- setNames(character(), character())
+benchmark_percentage_results <- data.frame()
+
 
 # ======================================================================
 # RESULTS STORAGE
@@ -135,7 +141,7 @@ results_summary_full <- data.frame(
 # ======================================================================
 # GLOBAL SETTINGS & HYPERPARAMETERS
 # ======================================================================
-library(glmnet)
+suppressPackageStartupMessages(library(glmnet))
 
 n_runs    <- 20
 # Keep the original logical 20-core grouping for RNG reproducibility.
@@ -150,7 +156,7 @@ if (length(max_workers) != 1L || !is.numeric(max_workers) ||
   stop("addivortes.max_workers must be a positive integer.")
 }
 actual_workers <- as.integer(min(num_cores, available_cores, max_workers))
-message("Starting ", actual_workers, " PSOCK workers; original final-fit grouping retained.")
+if (benchmark_verbose) message("Starting ", actual_workers, " PSOCK workers; original final-fit grouping retained.")
 
 ### PERFORMANCE FIX: SPLIT MCMC ITERATIONS ###
 MCMC_ITER_CV        <- 50000
@@ -180,8 +186,8 @@ ADAPTIVE_DRAWS <- 20000L
 # PARALLEL SETUP
 # ======================================================================
 
-library(doParallel)
-library(doRNG)
+suppressPackageStartupMessages(library(doParallel))
+suppressPackageStartupMessages(library(doRNG))
 
 reproducible <- TRUE
 strict_versions <- isTRUE(getOption("addivortes.strict_versions", FALSE))
@@ -644,7 +650,7 @@ for (data_name in names(benchmark_datasets)) {
     gc()
   })
   
-  cat("\nAnalysing dataset:", data_name, "\n")
+  if (benchmark_verbose) cat("\nAnalysing dataset:", data_name, "\n")
   current_data <- benchmark_datasets[[data_name]]
   
   Y <- current_data$Y
@@ -653,8 +659,8 @@ for (data_name in names(benchmark_datasets)) {
   is_classification <- length(unique(na.omit(Y))) == 2
   metric_name       <- ifelse(is_classification, "Accuracy", "RMSE")
   benchmark_task[data_name] <- metric_name
-  cat("Detected task:  ", ifelse(is_classification, "Binary Classification", "Regression"), "\n")
-  cat("Target Metric:  ", metric_name, "\n\n")
+  if (benchmark_verbose) cat("Detected task:  ", ifelse(is_classification, "Binary Classification", "Regression"), "\n")
+  if (benchmark_verbose) cat("Target Metric:  ", metric_name, "\n\n")
   
   if (is_classification) {
     unique_vals <- sort(unique(na.omit(Y)))
@@ -674,7 +680,7 @@ for (data_name in names(benchmark_datasets)) {
     ADAPTIVE_BURNIN_FINAL_large
   }
 
-  cat(sprintf("Adaptive MCMC schedule: burn-in = %d, draws = %d (n = %d)\n",
+  if (benchmark_verbose) cat(sprintf("Adaptive MCMC schedule: burn-in = %d, draws = %d (n = %d)\n",
               ADAPTIVE_BURNIN, ADAPTIVE_DRAWS, n))
   train_indices <- sample(1:n, size = round(0.8 * n))
   
@@ -725,7 +731,7 @@ for (data_name in names(benchmark_datasets)) {
   # TUNING: Thiessen Uniform  (param x fold flattened)
   # --------------------------------------------------------------------
   tuning_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Tuning Thiessen Uniform (%d combinations x 5 folds)...\n", nrow(grid_mode0)))
+  if (benchmark_verbose) cat(sprintf("Tuning Thiessen Uniform (%d combinations x 5 folds)...\n", nrow(grid_mode0)))
   pf_grid_0 <- expand.grid(param_idx = seq_len(nrow(grid_mode0)), fold = 1:5)
   
   raw_0 <- foreach(row = seq_len(nrow(pf_grid_0)), .combine = rbind,
@@ -748,15 +754,15 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_0)[names(cv_results_0) == "score"] <- "avg_score"
   best_params_0 <- if (is_classification) cv_results_0[which.max(cv_results_0$avg_score), ] else
     cv_results_0[which.min(cv_results_0$avg_score), ]
-  print(best_params_0)
-  cat(sprintf("Thiessen Uniform tuning elapsed: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) print(best_params_0)
+  if (benchmark_verbose) cat(sprintf("Thiessen Uniform tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
   
   # --------------------------------------------------------------------
   # TUNING: Thiessen Dirichlet  (param x fold flattened)
   # --------------------------------------------------------------------
   tuning_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Tuning Thiessen Dirichlet (%d combinations x 5 folds)...\n", nrow(grid_mode1)))
+  if (benchmark_verbose) cat(sprintf("Tuning Thiessen Dirichlet (%d combinations x 5 folds)...\n", nrow(grid_mode1)))
   pf_grid_1 <- expand.grid(param_idx = seq_len(nrow(grid_mode1)), fold = 1:5)
   
   raw_1 <- foreach(row = seq_len(nrow(pf_grid_1)), .combine = rbind,
@@ -780,8 +786,8 @@ for (data_name in names(benchmark_datasets)) {
   best_params_1 <- if (is_classification) cv_results_1[which.max(cv_results_1$avg_score), ] else
     cv_results_1[which.min(cv_results_1$avg_score), ]
   
-  print(best_params_1)
-  cat(sprintf("Thiessen Dirichlet tuning elapsed: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) print(best_params_1)
+  if (benchmark_verbose) cat(sprintf("Thiessen Dirichlet tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
 
   # --------------------------------------------------------------------
@@ -792,7 +798,7 @@ for (data_name in names(benchmark_datasets)) {
     adaptive_grid
   )
   tuning_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Tuning Thiessen Adaptive (%d combinations x 5 folds)...\n", nrow(grid_mode2)))
+  if (benchmark_verbose) cat(sprintf("Tuning Thiessen Adaptive (%d combinations x 5 folds)...\n", nrow(grid_mode2)))
   pf_grid_2 <- expand.grid(param_idx = seq_len(nrow(grid_mode2)), fold = 1:5)
 
   raw_2 <- foreach(row = seq_len(nrow(pf_grid_2)), .combine = rbind,
@@ -814,15 +820,15 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_2)[names(cv_results_2) == "score"] <- "avg_score"
   best_params_2 <- if (is_classification) cv_results_2[which.max(cv_results_2$avg_score), ] else
     cv_results_2[which.min(cv_results_2$avg_score), ]
-  print(best_params_2)
-  cat(sprintf("Thiessen Adaptive tuning elapsed: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) print(best_params_2)
+  if (benchmark_verbose) cat(sprintf("Thiessen Adaptive tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
 
   # --------------------------------------------------------------------
   # TUNING: Uniform BART  (param × fold flattened)
   # --------------------------------------------------------------------
   tuning_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Tuning Uniform BART (%d combinations × 5 folds)...\n", nrow(grid_uBART)))
+  if (benchmark_verbose) cat(sprintf("Tuning Uniform BART (%d combinations × 5 folds)...\n", nrow(grid_uBART)))
   pf_grid_ubart <- expand.grid(param_idx = seq_len(nrow(grid_uBART)), fold = 1:5)
   
   raw_ubart <- foreach(row = seq_len(nrow(pf_grid_ubart)), .combine = rbind,
@@ -857,14 +863,14 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_ubart)[names(cv_results_ubart) == "score"] <- "avg_score"
   best_params_ubart <- if (is_classification) cv_results_ubart[which.max(cv_results_ubart$avg_score), ] else
     cv_results_ubart[which.min(cv_results_ubart$avg_score), ]
-  cat(sprintf("Uniform BART tuning elapsed: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) cat(sprintf("Uniform BART tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
 
   # --------------------------------------------------------------------
   # TUNING: Dirichlet flexBART  (param × fold flattened)
   # --------------------------------------------------------------------
   tuning_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Tuning Dirichlet flexBART (%d combinations × 5 folds)...\n", nrow(grid_dBART)))
+  if (benchmark_verbose) cat(sprintf("Tuning Dirichlet flexBART (%d combinations × 5 folds)...\n", nrow(grid_dBART)))
   pf_grid_dbart <- expand.grid(param_idx = seq_len(nrow(grid_dBART)), fold = 1:5)
   
   raw_dbart <- foreach(row = seq_len(nrow(pf_grid_dbart)), .combine = rbind,
@@ -905,14 +911,14 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_dbart)[names(cv_results_dbart) == "score"] <- "avg_score"
   best_params_dbart <- if (is_classification) cv_results_dbart[which.max(cv_results_dbart$avg_score), ] else
     cv_results_dbart[which.min(cv_results_dbart$avg_score), ]
-  cat(sprintf("Dirichlet flexBART tuning elapsed: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) cat(sprintf("Dirichlet flexBART tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
   
   # --------------------------------------------------------------------
   # TUNING: Random Forest  (param × fold flattened)
   # --------------------------------------------------------------------
   tuning_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Tuning Random Forest (%d combinations × 5 folds)...\n", nrow(grid_rf)))
+  if (benchmark_verbose) cat(sprintf("Tuning Random Forest (%d combinations × 5 folds)...\n", nrow(grid_rf)))
   pf_grid_rf <- expand.grid(param_idx = seq_len(nrow(grid_rf)), fold = 1:5)
   
   raw_rf <- foreach(row = seq_len(nrow(pf_grid_rf)), .combine = rbind,
@@ -953,7 +959,7 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_rf)[names(cv_results_rf) == "score"] <- "avg_score"
   best_params_rf <- if (is_classification) cv_results_rf[which.max(cv_results_rf$avg_score), ] else
     cv_results_rf[which.min(cv_results_rf$avg_score), ]
-  cat(sprintf("Random Forest tuning elapsed: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) cat(sprintf("Random Forest tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
   
   # --------------------------------------------------------------------
@@ -1000,7 +1006,7 @@ for (data_name in names(benchmark_datasets)) {
   # TUNING: XGBoost  (param × fold flattened, device = "cpu")
   # --------------------------------------------------------------------
   tuning_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Tuning XGBoost (%d combinations × 5 folds)...\n", nrow(grid_xgb)))
+  if (benchmark_verbose) cat(sprintf("Tuning XGBoost (%d combinations × 5 folds)...\n", nrow(grid_xgb)))
   pf_grid_xgb <- expand.grid(param_idx = seq_len(nrow(grid_xgb)), fold = 1:5)
   
   raw_xgb <- foreach(row = seq_len(nrow(pf_grid_xgb)), .combine = rbind,
@@ -1030,14 +1036,14 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_xgb)[names(cv_results_xgb) == "score"] <- "avg_score"
   best_params_xgb <- if (is_classification) cv_results_xgb[which.max(cv_results_xgb$avg_score), ] else
     cv_results_xgb[which.min(cv_results_xgb$avg_score), ]
-  cat(sprintf("XGBoost tuning elapsed: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) cat(sprintf("XGBoost tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
   
   # ====================================================================
   # FINAL EVALUATION
   # ====================================================================
   final_evaluation_started <- proc.time()[["elapsed"]]
-  cat(sprintf("Running final evaluation (%d runs x 7 models plus baseline)...\n", n_runs))
+  if (benchmark_verbose) cat(sprintf("Running final evaluation (%d runs x 7 models plus baseline)...\n", n_runs))
   
   # Step 1: Pre-generate all train/test split indices
   final_splits <- lapply(seq_len(n_runs), function(r) sample(1:n, size = round(0.8 * n)))
@@ -1361,16 +1367,16 @@ for (data_name in names(benchmark_datasets)) {
   )
   final_runtime_by_model$mean_seconds_per_run <-
     final_runtime_by_model$elapsed_seconds / n_runs
-  cat("Final fit time by algorithm (summed across runs; hh:mm:ss):\n")
-  for (i in seq_len(nrow(final_runtime_by_model))) {
-    cat(sprintf(
+  if (benchmark_verbose) cat("Final fit time by algorithm (summed across runs; hh:mm:ss):\n")
+  if (benchmark_verbose) for (i in seq_len(nrow(final_runtime_by_model))) {
+    if (benchmark_verbose) cat(sprintf(
       "  %-20s total %s, mean/run %s\n",
       final_runtime_by_model$model[i],
       format_elapsed(final_runtime_by_model$elapsed_seconds[i]),
       format_elapsed(final_runtime_by_model$mean_seconds_per_run[i])
     ))
   }
-  cat(sprintf("Final evaluation wall time: %s (hh:mm:ss)\n",
+  if (benchmark_verbose) cat(sprintf("Final evaluation wall time: %s (hh:mm:ss)\n",
               format_elapsed(final_elapsed)))
   
   # Step 5: Reshape long -> wide (one row per run)
@@ -1405,11 +1411,11 @@ for (data_name in names(benchmark_datasets)) {
     scores
   }
   
-  cat(paste0("\n--- Average ", metric_name, " across 20 runs ---\n"))
-  print(display_score_names(colMeans(evaluation_results[, -1])))
+  if (benchmark_verbose) cat(paste0("\n--- Average ", metric_name, " across 20 runs ---\n"))
+  if (benchmark_verbose) print(display_score_names(colMeans(evaluation_results[, -1])))
   
-  cat(paste0("\n--- Standard Deviation across 20 runs ---\n"))
-  print(display_score_names(apply(evaluation_results[, -1], 2, sd)))
+  if (benchmark_verbose) cat(paste0("\n--- Standard Deviation across 20 runs ---\n"))
+  if (benchmark_verbose) print(display_score_names(apply(evaluation_results[, -1], 2, sd)))
   
   results_summary_full <- rbind(results_summary_full, data.frame(
     Dataset                = data_name,
@@ -1422,6 +1428,40 @@ for (data_name in names(benchmark_datasets)) {
     XGB_Score              = mean(evaluation_results$XGB_Score),
     baseline_score         = mean(evaluation_results$baseline)
   ))
+  # Match the paper's reported SMSE (%): 100 * mean RMSE / mean baseline RMSE.
+  # This is a relative RMSE percentage, not the ratio of mean squared errors.
+  # The original baseline and aggregation across runs are deliberately unchanged.
+  report_columns <- c("AV-Uni" = "Thiessen_Uniform_Score",
+                      "AV-Dir" = "Thiessen_Dirichlet_Score",
+                      "AV-Adapt" = "Thiessen_Adaptive_Score",
+                      "BART" = "Uniform_BART_Score",
+                      "DART" = "Dirichlet_BART_Score",
+                      "RF" = "RF_Score", "XGB" = "XGB_Score")
+  last_result <- results_summary_full[nrow(results_summary_full), , drop = FALSE]
+  report_scores <- setNames(as.numeric(unlist(last_result[unname(report_columns)],
+                                             use.names = FALSE)), names(report_columns))
+  if (is_classification) {
+    report_metric <- "Accuracy (%)"
+    report_scores <- 100 * report_scores
+  } else {
+    report_metric <- "SMSE (%)"
+    if (!is.finite(last_result$baseline_score) || last_result$baseline_score <= 0) {
+      warning("Undefined SMSE for ", data_name, ": non-positive or invalid baseline RMSE.")
+      report_scores[] <- NA_real_
+    } else {
+      report_scores <- 100 * report_scores / last_result$baseline_score
+    }
+  }
+  report_row <- data.frame(Dataset = data_name, Metric = report_metric,
+                           as.list(report_scores), check.names = FALSE)
+  benchmark_percentage_results <- rbind(benchmark_percentage_results, report_row)
+  cat(sprintf("%s | %s | %s\n", data_name, report_metric,
+              paste(sprintf("%s: %.2f", names(report_scores), report_scores),
+                    collapse = " | ")))
+  utils::write.csv(benchmark_percentage_results,
+                   file.path(benchmark_output_dir, "benchmark_percentages.csv"),
+                   row.names = FALSE)
+
   benchmark_run_results[[data_name]] <- evaluation_results
   benchmark_best_params[[data_name]] <- list(
     AV_Uni = best_params_0, AV_Dir = best_params_1, AV_Adapt = best_params_2,
@@ -1453,12 +1493,12 @@ for (i in seq_len(nrow(results_summary_full))) {
   if (benchmark_task[[results_summary_full$Dataset[i]]] == "Accuracy") scores <- -scores
   current_ranks <- rank(scores, ties.method = "average")
   average_spot <- average_spot + current_ranks
-  print(current_ranks)
+  if (benchmark_verbose) print(current_ranks)
 }
 final_avg_rank <- average_spot / nrow(results_summary_full)
-cat("\n--- Final Average Algorithm Ranks (1 = best) ---\n")
-print(final_avg_rank)
-print(results_summary_full)
+if (benchmark_verbose) cat("\n--- Final Average Algorithm Ranks (1 = best) ---\n")
+if (benchmark_verbose) print(final_avg_rank)
+if (benchmark_verbose) print(results_summary_full)
 utils::write.csv(data.frame(Algorithm = names(final_avg_rank), Rank = unname(final_avg_rank)),
                  file.path(benchmark_output_dir, "average-ranks.csv"), row.names = FALSE)
 
@@ -1498,12 +1538,12 @@ if (nrow(rmse_data) > 0L) {
                 col = "lightblue", log = "x")
       }
     }, finally = grDevices::dev.off())
-    print(colMeans(ordered_rel_rmse))
+    if (benchmark_verbose) print(colMeans(ordered_rel_rmse))
     colMedians <- apply(ordered_rel_rmse, 2, median)
-    print(colMedians)
+    if (benchmark_verbose) print(colMedians)
   }
 } else {
-  message("No regression datasets: relative RMSE plots skipped.")
+  if (benchmark_verbose) message("No regression datasets: relative RMSE plots skipped.")
 }
 
 # Historical scores supplied in the original script are retained for reference
@@ -1779,4 +1819,4 @@ historical_results_summary_full <- data.frame(
     8.269984e-01
   )
 )
-message("Benchmark complete. Outputs saved to: ", normalizePath(benchmark_output_dir))
+if (benchmark_verbose) message("Benchmark complete. Outputs saved to: ", normalizePath(benchmark_output_dir))
