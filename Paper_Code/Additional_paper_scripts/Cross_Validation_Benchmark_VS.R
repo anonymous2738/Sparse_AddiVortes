@@ -2,8 +2,9 @@
 # Standalone benchmark for Sparse AddiVortes
 # Run in a fresh R session after creating the named list benchmark_datasets:
 #   source("Cross_Validation_Benchmark_VS.R")
-# Default console output: one row per dataset, using the paper's SMSE convention.
-# Optional: options(addivortes.benchmark_verbose = TRUE) # restore diagnostics
+# Default: show tuning progress and selected hyperparameters, then one SMSE row per dataset.
+# Optional: options(addivortes.benchmark_verbose = FALSE) # hide progress only
+# Optional: options(addivortes.benchmark_final_diagnostics = TRUE) # restore detailed final summaries
 # Each element must be a list with X (predictors) and Y (response).
 # Optional: options(addivortes.benchmark_data_file = "benchmark_datasets.rds")
 # Optional: options(addivortes.max_workers = 4L)
@@ -12,7 +13,8 @@
 # Optional: options(addivortes.reinstall_thiessen = TRUE) # fresh session only
 # ======================================================================
 
-benchmark_verbose <- isTRUE(getOption("addivortes.benchmark_verbose", FALSE))
+benchmark_verbose <- isTRUE(getOption("addivortes.benchmark_verbose", TRUE))
+benchmark_final_diagnostics <- isTRUE(getOption("addivortes.benchmark_final_diagnostics", FALSE))
 
 # Check the data before installing packages or starting workers.
 if (!exists("benchmark_datasets", inherits = TRUE)) {
@@ -863,6 +865,7 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_ubart)[names(cv_results_ubart) == "score"] <- "avg_score"
   best_params_ubart <- if (is_classification) cv_results_ubart[which.max(cv_results_ubart$avg_score), ] else
     cv_results_ubart[which.min(cv_results_ubart$avg_score), ]
+  if (benchmark_verbose) print(best_params_ubart)
   if (benchmark_verbose) cat(sprintf("Uniform BART tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
 
@@ -911,6 +914,7 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_dbart)[names(cv_results_dbart) == "score"] <- "avg_score"
   best_params_dbart <- if (is_classification) cv_results_dbart[which.max(cv_results_dbart$avg_score), ] else
     cv_results_dbart[which.min(cv_results_dbart$avg_score), ]
+  if (benchmark_verbose) print(best_params_dbart)
   if (benchmark_verbose) cat(sprintf("Dirichlet flexBART tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
   
@@ -959,6 +963,7 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_rf)[names(cv_results_rf) == "score"] <- "avg_score"
   best_params_rf <- if (is_classification) cv_results_rf[which.max(cv_results_rf$avg_score), ] else
     cv_results_rf[which.min(cv_results_rf$avg_score), ]
+  if (benchmark_verbose) print(best_params_rf)
   if (benchmark_verbose) cat(sprintf("Random Forest tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
   
@@ -1036,6 +1041,7 @@ for (data_name in names(benchmark_datasets)) {
   names(cv_results_xgb)[names(cv_results_xgb) == "score"] <- "avg_score"
   best_params_xgb <- if (is_classification) cv_results_xgb[which.max(cv_results_xgb$avg_score), ] else
     cv_results_xgb[which.min(cv_results_xgb$avg_score), ]
+  if (benchmark_verbose) print(best_params_xgb)
   if (benchmark_verbose) cat(sprintf("XGBoost tuning elapsed: %s (hh:mm:ss)\n",
               format_elapsed(proc.time()[["elapsed"]] - tuning_started)))
   
@@ -1367,16 +1373,16 @@ for (data_name in names(benchmark_datasets)) {
   )
   final_runtime_by_model$mean_seconds_per_run <-
     final_runtime_by_model$elapsed_seconds / n_runs
-  if (benchmark_verbose) cat("Final fit time by algorithm (summed across runs; hh:mm:ss):\n")
-  if (benchmark_verbose) for (i in seq_len(nrow(final_runtime_by_model))) {
-    if (benchmark_verbose) cat(sprintf(
+  if (benchmark_final_diagnostics) cat("Final fit time by algorithm (summed across runs; hh:mm:ss):\n")
+  if (benchmark_final_diagnostics) for (i in seq_len(nrow(final_runtime_by_model))) {
+    if (benchmark_final_diagnostics) cat(sprintf(
       "  %-20s total %s, mean/run %s\n",
       final_runtime_by_model$model[i],
       format_elapsed(final_runtime_by_model$elapsed_seconds[i]),
       format_elapsed(final_runtime_by_model$mean_seconds_per_run[i])
     ))
   }
-  if (benchmark_verbose) cat(sprintf("Final evaluation wall time: %s (hh:mm:ss)\n",
+  if (benchmark_final_diagnostics) cat(sprintf("Final evaluation wall time: %s (hh:mm:ss)\n",
               format_elapsed(final_elapsed)))
   
   # Step 5: Reshape long -> wide (one row per run)
@@ -1411,11 +1417,11 @@ for (data_name in names(benchmark_datasets)) {
     scores
   }
   
-  if (benchmark_verbose) cat(paste0("\n--- Average ", metric_name, " across 20 runs ---\n"))
-  if (benchmark_verbose) print(display_score_names(colMeans(evaluation_results[, -1])))
+  if (benchmark_final_diagnostics) cat(paste0("\n--- Average ", metric_name, " across 20 runs ---\n"))
+  if (benchmark_final_diagnostics) print(display_score_names(colMeans(evaluation_results[, -1])))
   
-  if (benchmark_verbose) cat(paste0("\n--- Standard Deviation across 20 runs ---\n"))
-  if (benchmark_verbose) print(display_score_names(apply(evaluation_results[, -1], 2, sd)))
+  if (benchmark_final_diagnostics) cat(paste0("\n--- Standard Deviation across 20 runs ---\n"))
+  if (benchmark_final_diagnostics) print(display_score_names(apply(evaluation_results[, -1], 2, sd)))
   
   results_summary_full <- rbind(results_summary_full, data.frame(
     Dataset                = data_name,
@@ -1493,12 +1499,12 @@ for (i in seq_len(nrow(results_summary_full))) {
   if (benchmark_task[[results_summary_full$Dataset[i]]] == "Accuracy") scores <- -scores
   current_ranks <- rank(scores, ties.method = "average")
   average_spot <- average_spot + current_ranks
-  if (benchmark_verbose) print(current_ranks)
+  if (benchmark_final_diagnostics) print(current_ranks)
 }
 final_avg_rank <- average_spot / nrow(results_summary_full)
-if (benchmark_verbose) cat("\n--- Final Average Algorithm Ranks (1 = best) ---\n")
-if (benchmark_verbose) print(final_avg_rank)
-if (benchmark_verbose) print(results_summary_full)
+if (benchmark_final_diagnostics) cat("\n--- Final Average Algorithm Ranks (1 = best) ---\n")
+if (benchmark_final_diagnostics) print(final_avg_rank)
+if (benchmark_final_diagnostics) print(results_summary_full)
 utils::write.csv(data.frame(Algorithm = names(final_avg_rank), Rank = unname(final_avg_rank)),
                  file.path(benchmark_output_dir, "average-ranks.csv"), row.names = FALSE)
 
@@ -1538,12 +1544,12 @@ if (nrow(rmse_data) > 0L) {
                 col = "lightblue", log = "x")
       }
     }, finally = grDevices::dev.off())
-    if (benchmark_verbose) print(colMeans(ordered_rel_rmse))
+    if (benchmark_final_diagnostics) print(colMeans(ordered_rel_rmse))
     colMedians <- apply(ordered_rel_rmse, 2, median)
-    if (benchmark_verbose) print(colMedians)
+    if (benchmark_final_diagnostics) print(colMedians)
   }
 } else {
-  if (benchmark_verbose) message("No regression datasets: relative RMSE plots skipped.")
+  if (benchmark_final_diagnostics) message("No regression datasets: relative RMSE plots skipped.")
 }
 
 # Historical scores supplied in the original script are retained for reference
