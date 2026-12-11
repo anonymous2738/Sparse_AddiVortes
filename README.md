@@ -13,7 +13,7 @@ source("https://raw.githubusercontent.com/anonymous2738/Sparse_AddiVortes/backup
 ```
 or find file located at Paper_Code > Additional_paper_scripts > Simulation Studies > Friedman_Graphs in this repository and download and run the file.
 
-In all the files mentioned the AddiVortes algorithm is run using the thiessen() function and hyperparameter are modified through thiessen_control() function. See #### for more details.
+In all the files mentioned the AddiVortes algorithm is run using the thiessen() function and hyperparameter are modified through thiessen_control() function.
 
 If exact graphs are not produced, then check the warnings in the console as different versions of packages/software may affect the reproducibility of the code.
 
@@ -50,7 +50,7 @@ You can run several datasets at the same time and the order of the datasets does
 
 Warning: Do not run all the datasets, this will take +24hours for the current experimental settings. You can reduce the number of iterations/#chains/Hyperparameter grid size, to reduce the time but this will not produce the results from the paper.
 
-It is not recommended to run datasets with +500 observations unless you have 20+ cores and sufficient RAM, otherwise it will take a long time or crash.
+It is not recommended to run datasets with +500 observations unless you have 20+ cores and sufficient RAM, otherwise it will take a long time or crash. Even small datasets take a long time to run.
 
 To run the experiments either
 ```R
